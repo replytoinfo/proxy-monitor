@@ -23,7 +23,7 @@
   "dependencies": {
     "@sentry/node": "^10.78.0",
     "better-sqlite3": "^12.11.1",
-    "socks": "^2.8.10"
+    "socks": "^2.8.11"
   },
   "devDependencies": {
     "@types/better-sqlite3": "^7.6.13",
