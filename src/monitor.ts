@@ -181,6 +181,8 @@ async function handleDegradation(checked: Array<{ proxy: ProxyRow }>): Promise<v
     const verdict = evaluateDegraded(stats, degraded, params);
 
     if (verdict === "degrade") {
+      // Серия отказов в конце может закончиться DOWN: не шумим DEGRADED, оценим на первой проверке up.
+      if (getLastCheck(proxy.id)?.status !== "up") continue;
       console.log(
         `[monitor] Proxy ${proxy.host}:${proxy.port} DEGRADED — ${stats.bad}/${stats.total} bad checks`
       );

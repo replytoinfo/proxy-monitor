@@ -68,6 +68,7 @@ beforeEach(() => {
   fetchMock = vi.fn().mockResolvedValue({ ok: true, status: 200, text: async () => "" });
   vi.stubGlobal("fetch", fetchMock);
   config.DEGRADED_WINDOW_MIN = 15;
+  config.DEGRADED_RATIO = 0.3;
   vi.mocked(liveness.checkWithFallback).mockReset();
   cycleResult({ ok: true, ms: 100 });
 });
@@ -114,6 +115,17 @@ function seed(id: number, spec: { ok?: number; slow?: number; fail?: number }, s
   mixed.forEach(([status, rt], i) => {
     const age = 14 - i * (13 / Math.max(1, mixed.length - 1));
     ins.run(id, status, rt, sql(age + shiftMin));
+  });
+}
+
+/** Проверки в заданном порядке (первая — самая старая), равномерно от 14 до 1 минуты назад. */
+function seedOrdered(id: number, seq: Array<"up" | "down">) {
+  const ins = db.default.prepare(
+    "INSERT INTO checks (proxy_id, status, response_time, checked_at) VALUES (?, ?, ?, ?)"
+  );
+  seq.forEach((status, i) => {
+    const age = 14 - i * (13 / Math.max(1, seq.length - 1));
+    ins.run(id, status, status === "up" ? 300 : 10_500, sql(age));
   });
 }
 
@@ -222,6 +234,62 @@ describe("срабатывание", () => {
     fetchMock.mockResolvedValue({ ok: true, status: 200, text: async () => "" });
     await monitor.runChecks();
     expect(lastState(id)).toBe("degraded");
+  });
+});
+
+describe("серия отказов подряд не даёт DEGRADED раньше DOWN", () => {
+  const up = (n: number) => Array<"up">(n).fill("up");
+  const down = (n: number) => Array<"down">(n).fill("down");
+
+  // Инцидент CZ1 01.12.2026: 1 одиночный отказ, затем серия; на 3-м подряд доля 4/15 >= 25%.
+  it("последняя проверка down, серия не дошла до DOWN: DEGRADED откладывается", async () => {
+    config.DEGRADED_RATIO = 0.25;
+    const id = freshProxy("CZ1");
+    seedOrdered(id, [...up(5), ...down(1), ...up(6), ...down(2)]); // 14 + цикл(down) = 15, плохих 4/15
+    cycleResult({ ok: false, ms: 10_000 });
+    await monitor.runChecks();
+    expect(degradedMsgs()).toHaveLength(0);
+    expect(lastState(id)).toBeUndefined();
+    expect(sent().filter((t) => t.includes("DOWN"))).toHaveLength(0);
+  });
+
+  it("первая же проверка up после серии: отложенная оценка срабатывает (4/16 = 25%)", async () => {
+    config.DEGRADED_RATIO = 0.25;
+    const id = freshProxy("CZ1");
+    seedOrdered(id, [...up(5), ...down(1), ...up(6), ...down(3)]); // 15 + цикл(up) = 16, плохих 4/16
+    await monitor.runChecks();
+    expect(degradedMsgs()).toHaveLength(1);
+    expect(lastState(id)).toBe("degraded");
+  });
+
+  it("медленная проверка серию не образует: DEGRADED уходит сразу", async () => {
+    const id = freshProxy();
+    seed(id, { ok: 10, fail: 4 }); // 14 + цикл(медленный успех) = 15, плохих 5/15
+    cycleResult({ ok: true, ms: 7_000 });
+    await monitor.runChecks();
+    expect(degradedMsgs()).toHaveLength(1);
+    expect(lastState(id)).toBe("degraded");
+  });
+
+  it("уже в деградации и последняя проверка down: повторного DEGRADED нет, состояние цело", async () => {
+    const id = freshProxy();
+    alertAt(id, "degraded", 65);
+    seed(id, { ok: 12, fail: 3 });
+    cycleResult({ ok: false, ms: 10_000 });
+    await monitor.runChecks();
+    expect(degradedMsgs()).toHaveLength(0);
+    expect(recoveredMsgs()).toHaveLength(0);
+    expect(lastState(id)).toBe("degraded");
+  });
+
+  it("выход из деградации серией отказов не откладывается: доля < 10% при последней проверке down", async () => {
+    const id = freshProxy("OK");
+    alertAt(id, "degraded", 65);
+    seed(id, { ok: 18 }); // 18 + цикл(down) = 19 проверок, плохих 1 = 5%
+    cycleResult({ ok: false, ms: 10_000 });
+    await monitor.runChecks();
+    expect(recoveredMsgs()).toHaveLength(1);
+    expect(lastState(id)).toBe("degraded_recovery");
   });
 });
 
@@ -366,6 +434,7 @@ describe("команды бота", () => {
     fetchMock.mockClear();
 
     seed(id, { ok: 8, fail: 6, slow: 5 }, -15); // после метки window_reset
+    seed(id, { ok: 1 }, -30); // самая поздняя по времени проверка — успех, серии отказов в конце нет
     await monitor.runChecks();
     expect(degradedMsgs()).toHaveLength(1);
   });
@@ -385,6 +454,7 @@ describe("команды бота", () => {
 
     await telegram.handleCommand(CHAT, `/resume ${id}`);
     seed(id, { ok: 8, fail: 6, slow: 5 }, -15); // после метки window_reset
+    seed(id, { ok: 1 }, -30); // самая поздняя по времени проверка — успех, серии отказов в конце нет
     await monitor.runChecks();
     expect(degradedMsgs()).toHaveLength(1);
   });
