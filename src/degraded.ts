@@ -38,8 +38,13 @@ export function isSlow(check: WindowCheck, slowMs: number): boolean {
   return check.status === "up" && (check.response_time ?? 0) > slowMs;
 }
 
+/** Плохая проверка: отказ или отклик выше порога. Единое определение для DEGRADED и /stats. */
+export function isBadCheck(check: WindowCheck, slowMs: number): boolean {
+  return check.status !== "up" || isSlow(check, slowMs);
+}
+
 /** Нижний процентиль по ранжированию «ближайший ранг»: p90 из 10 значений — девятое. */
-function percentile(sorted: number[], q: number): number | null {
+export function percentile(sorted: number[], q: number): number | null {
   if (sorted.length === 0) return null;
   return sorted[Math.max(0, Math.ceil(q * sorted.length) - 1)];
 }
@@ -47,8 +52,10 @@ function percentile(sorted: number[], q: number): number | null {
 export function summarizeWindow(checks: WindowCheck[], slowMs: number): WindowStats {
   let failed = 0;
   let slow = 0;
+  let bad = 0;
   const upTimes: number[] = [];
   for (const c of checks) {
+    if (isBadCheck(c, slowMs)) bad++;
     if (c.status !== "up") failed++;
     else {
       if (isSlow(c, slowMs)) slow++;
@@ -58,7 +65,7 @@ export function summarizeWindow(checks: WindowCheck[], slowMs: number): WindowSt
   upTimes.sort((a, b) => a - b);
   return {
     total: checks.length,
-    bad: failed + slow,
+    bad,
     failed,
     slow,
     medianMs: percentile(upTimes, 0.5),

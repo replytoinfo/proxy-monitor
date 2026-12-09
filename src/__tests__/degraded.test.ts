@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import {
+  isBadCheck,
   summarizeWindow,
   evaluateDegraded,
   type DegradedParams,
@@ -11,6 +12,25 @@ const P: DegradedParams = { slowMs: 5000, minChecks: 10, ratio: 0.3, recoverRati
 const up = (ms: number): WindowCheck => ({ status: "up", response_time: ms });
 const down = (ms = 10_000): WindowCheck => ({ status: "down", response_time: ms });
 const many = (n: number, c: WindowCheck) => Array.from({ length: n }, () => c);
+
+describe("isBadCheck", () => {
+  it("отказ — плохая проверка при любом времени, в том числе без него", () => {
+    expect(isBadCheck(down(100), 5000)).toBe(true);
+    expect(isBadCheck({ status: "down", response_time: null }, 5000)).toBe(true);
+  });
+
+  it("успех: строго выше порога — плохо, ровно порог и быстрее — нет", () => {
+    expect(isBadCheck(up(5001), 5000)).toBe(true);
+    expect(isBadCheck(up(5000), 5000)).toBe(false);
+    expect(isBadCheck(up(100), 5000)).toBe(false);
+    expect(isBadCheck({ status: "up", response_time: null }, 5000)).toBe(false);
+  });
+
+  it("summarizeWindow.bad совпадает с числом проверок, для которых isBadCheck истинно", () => {
+    const checks = [up(100), up(6000), down(), down(50), up(5000), { status: "up", response_time: null }];
+    expect(summarizeWindow(checks, 5000).bad).toBe(checks.filter((c) => isBadCheck(c, 5000)).length);
+  });
+});
 
 describe("summarizeWindow", () => {
   it("отказ и медленный успех — плохие, быстрый успех — нет", () => {

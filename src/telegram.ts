@@ -16,6 +16,9 @@ import {
   countIpChanges,
   fromSqlTime,
   getQualityAll,
+  getStatsProxies,
+  getStatsChecks,
+  toSqlTime,
   resetQuality,
   decryptProxy,
   type ProxyRow,
@@ -26,6 +29,15 @@ import { forgetProxyState } from "./proxy-state.js";
 import { qualityIcon, formatQualityTail, formatSpanLabel } from "./quality-format.js";
 import { measureSpeed, SPEED_DEADLINE_MS } from "./checker/speed.js";
 import { selectSpeedTargets, isSpeedRunning, runSpeed } from "./speed-command.js";
+import {
+  proxyName,
+  computeStats,
+  selectStatsTarget,
+  formatProxyStats,
+  formatOverview,
+  type StatsCheck,
+  type StatsParams,
+} from "./stats-command.js";
 
 const API = `https://api.telegram.org/bot${config.TELEGRAM_BOT_TOKEN}`;
 const MAX_MESSAGE_TEXT = 4096;
@@ -333,6 +345,42 @@ function formatProxyStatus(p: ProxyRow, quality?: number): string {
   return `${statusIcon} <b>#${p.id}</b>${labelStr} <code>${safeHost}:${p.port}</code> ${safeType}${auth}${enabled} — ${statusText}${formatQualityTail(quality)}`;
 }
 
+/** /stats: только чтение базы, сети нет. Возвращает текст ответа. */
+// ceiling: грузит всё окно хранения по каждой включённой прокси синхронно (~10 прокси × 13.5k строк — норм) → при росте парка считать доли «остальных» одним SQL-агрегатом
+function buildStatsReply(arg: string): string {
+  const now = Date.now();
+  const params: StatsParams = {
+    slowMs: config.DEGRADED_SLOW_MS,
+    enterRatio: config.DEGRADED_RATIO,
+    retentionHours: config.CHECKS_RETENTION_HOURS,
+  };
+  const since = toSqlTime(now - params.retentionHours * 3_600_000);
+  const load = (id: number): StatsCheck[] =>
+    getStatsChecks(id, since).map((c) => ({ ...c, at: fromSqlTime(c.checked_at) }));
+
+  const proxies = getStatsProxies();
+  const active = proxies.filter((p) => p.enabled);
+
+  if (!arg) {
+    if (active.length === 0) return "Нет активных прокси. Используй /add чтобы добавить.";
+    return formatOverview(
+      active.map((p) => ({ name: proxyName(p), stats: computeStats(load(p.id), now, params) })),
+      params
+    );
+  }
+
+  const { proxy, error } = selectStatsTarget(arg, proxies);
+  if (!proxy) return error!;
+  return formatProxyStats(
+    { name: proxyName(proxy), paused: !proxy.enabled, checks: load(proxy.id) },
+    active
+      .filter((p) => p.id !== proxy.id)
+      .map((p) => ({ name: proxyName(p), stats: computeStats(load(p.id), now, params) })),
+    now,
+    params
+  );
+}
+
 export async function handleCommand(
   chatId: string,
   text: string
@@ -360,6 +408,7 @@ export async function handleCommand(
         "/resume <i>id</i> — продолжить",
         "/status — сводка",
         "/quality — качество с момента сброса",
+        "/stats [id|имя] — что с прокси сейчас: 15 мин, час, норма",
         "/qreset — сбросить отсчёт качества",
         "/speed [id|группа] — замер скорости",
         "",
@@ -531,6 +580,11 @@ export async function handleCommand(
     }
 
     await sendMessage(lines.join("\n"), chatId);
+    return;
+  }
+
+  if (trimmed === "/stats" || trimmed.startsWith("/stats ")) {
+    await sendMessage(buildStatsReply(trimmed.replace(/^\/stats\s*/, "")), chatId);
     return;
   }
 
@@ -842,6 +896,7 @@ async function setBotCommands() {
     { command: "ip", description: "Текущие IP и ротация" },
     { command: "status", description: "Сводка" },
     { command: "quality", description: "Качество с момента сброса" },
+    { command: "stats", description: "Что с прокси сейчас (15 мин / час / норма)" },
     { command: "qreset", description: "Сбросить отсчёт качества" },
     { command: "speed", description: "Замер скорости скачивания" },
     { command: "add", description: "Добавить прокси [в группу]" },

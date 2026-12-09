@@ -769,6 +769,31 @@ export function getDegradedWindow(
   }>;
 }
 
+// --- /stats: только чтение, колонки перечислены явно (пароль в выборку не попадает) ---
+
+const stmtStatsProxies = db.prepare(
+  `SELECT id, host, port, label, group_name, enabled FROM proxies ORDER BY id`
+);
+
+export function getStatsProxies(): Array<
+  Pick<ProxyRow, "id" | "host" | "port" | "label" | "group_name" | "enabled">
+> {
+  return stmtStatsProxies.all() as ReturnType<typeof getStatsProxies>;
+}
+
+const stmtStatsChecks = db.prepare(
+  `SELECT status, response_time, error, checked_at FROM checks
+   WHERE proxy_id = ? AND checked_at > ? ORDER BY checked_at, id`
+);
+
+/** Проверки прокси новее since (UTC "YYYY-MM-DD HH:MM:SS"). */
+export function getStatsChecks(
+  proxyId: number,
+  since: string
+): Array<Pick<CheckRow, "status" | "response_time" | "error" | "checked_at">> {
+  return stmtStatsChecks.all(proxyId, since) as ReturnType<typeof getStatsChecks>;
+}
+
 // --- System alerts ---
 //
 // Отдельная таблица, потому что в alerts обязателен proxy_id. Системные типы

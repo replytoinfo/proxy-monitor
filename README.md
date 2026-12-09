@@ -22,6 +22,7 @@ Monitoring for HTTP and SOCKS5 proxies, managed and alerted through Telegram. Ru
 | `/list` | list proxies with their state |
 | `/status` | monitoring summary |
 | `/quality` | quality since last reset (median over retention window) |
+| `/stats [id\|name]` | what is wrong right now: last 15 min, last hour and the norm for one proxy; without an argument, one line per active proxy |
 | `/qreset` | reset quality counters for all proxies |
 | `/speed [id\|group]` | on-demand download speed test |
 | `/ip` | current external IPs and rotation age |
