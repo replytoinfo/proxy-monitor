@@ -21,7 +21,7 @@
     ]
   },
   "dependencies": {
-    "@sentry/node": "^10.78.0",
+    "@sentry/node": "^10.78.3",
     "better-sqlite3": "^12.11.1",
     "socks": "^2.8.11"
   },
